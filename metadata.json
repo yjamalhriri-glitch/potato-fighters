@@ -1,0 +1,6 @@
+{
+  "name": "Potato Fighters",
+  "description": "Competitive 2D arena brawler with 100 skins, 100 weapons, daily rewards, story bosses, ranked PvP, weekly tournaments, friend invites with voice chat, and cross-platform progression.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
