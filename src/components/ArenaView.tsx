@@ -77,6 +77,7 @@ export function ArenaView({
   const touchMoveRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const touchBlockRef = useRef<boolean>(false);
   const aimAngleRef = useRef<number | null>(null);
+  const prevGamepadButtonsRef = useRef<boolean[]>([]);
   const queuedRef = useRef<{ attack: boolean; special: boolean; dash: boolean }>({
     attack: false,
     special: false,
@@ -129,14 +130,65 @@ export function ArenaView({
       if (keys.has('KeyW') || keys.has('ArrowUp')) my -= 1;
       if (keys.has('KeyS') || keys.has('ArrowDown')) my += 1;
 
+      let gpBlock = false;
+      let gpAim: number | null = aimAngleRef.current;
+      if (typeof navigator !== 'undefined' && navigator.getGamepads) {
+        const pads = navigator.getGamepads();
+        const pad = pads?.[0];
+        if (pad) {
+          const ax0 = Math.abs(pad.axes[0] || 0) > 0.18 ? pad.axes[0] : 0;
+          const ax1 = Math.abs(pad.axes[1] || 0) > 0.18 ? pad.axes[1] : 0;
+          mx += ax0;
+          my += ax1;
+          if (pad.buttons[14]?.pressed) mx -= 1; // D-pad Left
+          if (pad.buttons[15]?.pressed) mx += 1; // D-pad Right
+          if (pad.buttons[12]?.pressed) my -= 1; // D-pad Up
+          if (pad.buttons[13]?.pressed) my += 1; // D-pad Down
+
+          const rx = pad.axes[2] || 0;
+          const ry = pad.axes[3] || 0;
+          if (Math.hypot(rx, ry) > 0.25) {
+            gpAim = Math.atan2(ry, rx);
+          }
+
+          const prevBtns = prevGamepadButtonsRef.current;
+          const justPressed = (idx: number) =>
+            Boolean(pad.buttons[idx]?.pressed) && !prevBtns[idx];
+
+          if (justPressed(0) || justPressed(2) || justPressed(7)) {
+            queuedRef.current.attack = true;
+          }
+          if (justPressed(1) || justPressed(3)) {
+            queuedRef.current.special = true;
+          }
+          if (justPressed(5)) {
+            queuedRef.current.dash = true;
+          }
+          if (justPressed(9)) {
+            setScreenState((prev) => {
+              const next = prev === 'PLAYING' ? 'PAUSED' : prev === 'PAUSED' ? 'PLAYING' : prev;
+              simRef.current?.setPaused(next === 'PAUSED');
+              return next;
+            });
+          }
+          gpBlock = Boolean(pad.buttons[4]?.pressed || pad.buttons[6]?.pressed);
+          prevGamepadButtonsRef.current = pad.buttons.map((b) => b.pressed);
+        }
+      }
+
       const input: InputState = {
         moveX: mx,
         moveY: my,
-        aimAngle: aimAngleRef.current,
+        aimAngle: gpAim,
         attackQueued: queuedRef.current.attack,
         specialQueued: queuedRef.current.special,
         dashQueued: queuedRef.current.dash,
-        blockHeld: keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyL') || touchBlockRef.current,
+        blockHeld:
+          keys.has('ShiftLeft') ||
+          keys.has('ShiftRight') ||
+          keys.has('KeyL') ||
+          touchBlockRef.current ||
+          gpBlock,
       };
       queuedRef.current.attack = false;
       queuedRef.current.special = false;
@@ -239,7 +291,15 @@ export function ArenaView({
       />
 
       {/* World-Matched Low-Occlusion HUD (pointer-events-none wrapper) */}
-      <div className="pointer-events-none absolute inset-0 flex flex-col justify-between p-3 sm:p-5">
+      <div
+        className="pointer-events-none absolute inset-0 flex flex-col justify-between p-3 sm:p-5"
+        style={{
+          paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
+          paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+          paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
+          paddingRight: 'max(0.75rem, env(safe-area-inset-right))',
+        }}
+      >
         {/* Top Row: Player Bar - Match Info - Opponent Bar & Controls */}
         <div className="flex items-start justify-between gap-3">
           {/* Player Status Cluster */}
@@ -358,7 +418,7 @@ export function ArenaView({
 
         {/* Bottom Row: Touch Controls (Mobile/Toggle) OR Single Flat Control Hint */}
         {showTouchControls ? (
-          <div className="pointer-events-auto flex items-end justify-between pb-2 px-2">
+          <div className="pointer-events-auto flex items-end justify-between pb-2 px-2 touch-none">
             {/* Virtual D-Pad */}
             <div className="grid grid-cols-3 gap-1.5 w-36 h-36">
               <div />
@@ -366,8 +426,9 @@ export function ArenaView({
                 type="button"
                 onPointerDown={() => (touchMoveRef.current.y = -1)}
                 onPointerUp={() => (touchMoveRef.current.y = 0)}
+                onPointerCancel={() => (touchMoveRef.current.y = 0)}
                 onPointerLeave={() => (touchMoveRef.current.y = 0)}
-                className="bg-[#1C1714]/85 border border-[#FAF3E0]/20 rounded-lg text-[#FAF3E0] font-bold active:bg-amber-500/40"
+                className="bg-[#1C1714]/85 border border-[#FAF3E0]/20 rounded-lg text-[#FAF3E0] font-bold active:bg-amber-500/40 touch-none"
               >
                 ▲
               </button>
@@ -376,8 +437,9 @@ export function ArenaView({
                 type="button"
                 onPointerDown={() => (touchMoveRef.current.x = -1)}
                 onPointerUp={() => (touchMoveRef.current.x = 0)}
+                onPointerCancel={() => (touchMoveRef.current.x = 0)}
                 onPointerLeave={() => (touchMoveRef.current.x = 0)}
-                className="bg-[#1C1714]/85 border border-[#FAF3E0]/20 rounded-lg text-[#FAF3E0] font-bold active:bg-amber-500/40"
+                className="bg-[#1C1714]/85 border border-[#FAF3E0]/20 rounded-lg text-[#FAF3E0] font-bold active:bg-amber-500/40 touch-none"
               >
                 ◀
               </button>
@@ -386,8 +448,9 @@ export function ArenaView({
                 type="button"
                 onPointerDown={() => (touchMoveRef.current.x = 1)}
                 onPointerUp={() => (touchMoveRef.current.x = 0)}
+                onPointerCancel={() => (touchMoveRef.current.x = 0)}
                 onPointerLeave={() => (touchMoveRef.current.x = 0)}
-                className="bg-[#1C1714]/85 border border-[#FAF3E0]/20 rounded-lg text-[#FAF3E0] font-bold active:bg-amber-500/40"
+                className="bg-[#1C1714]/85 border border-[#FAF3E0]/20 rounded-lg text-[#FAF3E0] font-bold active:bg-amber-500/40 touch-none"
               >
                 ▶
               </button>
@@ -396,20 +459,21 @@ export function ArenaView({
                 type="button"
                 onPointerDown={() => (touchMoveRef.current.y = 1)}
                 onPointerUp={() => (touchMoveRef.current.y = 0)}
+                onPointerCancel={() => (touchMoveRef.current.y = 0)}
                 onPointerLeave={() => (touchMoveRef.current.y = 0)}
-                className="bg-[#1C1714]/85 border border-[#FAF3E0]/20 rounded-lg text-[#FAF3E0] font-bold active:bg-amber-500/40"
+                className="bg-[#1C1714]/85 border border-[#FAF3E0]/20 rounded-lg text-[#FAF3E0] font-bold active:bg-amber-500/40 touch-none"
               >
                 ▼
               </button>
               <div />
             </div>
 
-            {/* Action Buttons */}
-            <div className="grid grid-cols-2 gap-2">
+            {/* Action Buttons (A/B/L/R Gamepad-Compatible Layout) */}
+            <div className="grid grid-cols-2 gap-2 touch-none">
               <button
                 type="button"
                 onPointerDown={() => (queuedRef.current.special = true)}
-                className="w-16 h-16 rounded-full bg-amber-600/85 border border-amber-300 text-white flex flex-col items-center justify-center text-[11px] font-bold active:scale-95"
+                className="w-16 h-16 rounded-full bg-amber-600/85 border border-amber-300 text-white flex flex-col items-center justify-center text-[11px] font-bold active:scale-95 touch-none"
               >
                 <Zap className="w-5 h-5" />
                 Special
@@ -417,7 +481,7 @@ export function ArenaView({
               <button
                 type="button"
                 onPointerDown={() => (queuedRef.current.attack = true)}
-                className="w-16 h-16 rounded-full bg-red-600/90 border border-red-300 text-white flex flex-col items-center justify-center text-[11px] font-bold active:scale-95"
+                className="w-16 h-16 rounded-full bg-red-600/90 border border-red-300 text-white flex flex-col items-center justify-center text-[11px] font-bold active:scale-95 touch-none"
               >
                 <Swords className="w-5 h-5" />
                 Attack
@@ -426,8 +490,9 @@ export function ArenaView({
                 type="button"
                 onPointerDown={() => (touchBlockRef.current = true)}
                 onPointerUp={() => (touchBlockRef.current = false)}
+                onPointerCancel={() => (touchBlockRef.current = false)}
                 onPointerLeave={() => (touchBlockRef.current = false)}
-                className="w-16 h-12 rounded-lg bg-[#1C1714]/90 border border-sky-400/50 text-sky-300 flex items-center justify-center gap-1 text-xs font-semibold active:bg-sky-500/30"
+                className="w-16 h-12 rounded-lg bg-[#1C1714]/90 border border-sky-400/50 text-sky-300 flex items-center justify-center gap-1 text-xs font-semibold active:bg-sky-500/30 touch-none"
               >
                 <Shield className="w-4 h-4" />
                 Block
@@ -435,7 +500,7 @@ export function ArenaView({
               <button
                 type="button"
                 onPointerDown={() => (queuedRef.current.dash = true)}
-                className="w-16 h-12 rounded-lg bg-[#1C1714]/90 border border-[#FAF3E0]/30 text-[#FAF3E0] text-xs font-semibold active:bg-amber-500/30"
+                className="w-16 h-12 rounded-lg bg-[#1C1714]/90 border border-[#FAF3E0]/30 text-[#FAF3E0] text-xs font-semibold active:bg-amber-500/30 touch-none"
               >
                 Dash
               </button>

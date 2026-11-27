@@ -54,6 +54,8 @@ interface SimFighter extends RenderFighter {
   frostTimer: number;
   totalDamageDealt: number;
   hitsLanded: number;
+  remoteTargetX?: number;
+  remoteTargetY?: number;
 }
 
 interface SimProjectile extends RenderProjectile {
@@ -126,6 +128,18 @@ export class GameSimulation {
   }) => void;
 
   private remoteSyncAccum = 0;
+  private remoteHeartbeatAccum = 0;
+  private lastSentNetState: {
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    facing: number;
+    hp: number;
+    swingProgress: number;
+    shieldActive: boolean;
+    dashTimer: number;
+  } | null = null;
   private lastHudPush = 0;
 
   constructor(
@@ -527,7 +541,7 @@ export class GameSimulation {
 
   applyRemoteState(
     senderId: string,
-    state: {
+    state: Partial<{
       x: number;
       y: number;
       vx: number;
@@ -537,18 +551,18 @@ export class GameSimulation {
       swingProgress: number;
       shieldActive: boolean;
       dashTimer: number;
-    }
+    }>
   ) {
     const target = this.fighters.find((f) => f.id === senderId);
     if (!target) return;
-    target.x = target.x * 0.35 + state.x * 0.65;
-    target.y = target.y * 0.35 + state.y * 0.65;
-    target.vx = state.vx;
-    target.vy = state.vy;
-    target.facing = state.facing;
-    target.swingProgress = state.swingProgress;
-    target.shieldActive = state.shieldActive;
-    target.dashTimer = state.dashTimer;
+    if (typeof state.x === 'number') target.remoteTargetX = state.x;
+    if (typeof state.y === 'number') target.remoteTargetY = state.y;
+    if (typeof state.vx === 'number') target.vx = state.vx;
+    if (typeof state.vy === 'number') target.vy = state.vy;
+    if (typeof state.facing === 'number') target.facing = state.facing;
+    if (typeof state.swingProgress === 'number') target.swingProgress = state.swingProgress;
+    if (typeof state.shieldActive === 'boolean') target.shieldActive = state.shieldActive;
+    if (typeof state.dashTimer === 'number') target.dashTimer = state.dashTimer;
   }
 
   applyRemoteHit(hit: { targetId: string; damage: number; crit: boolean; kbX: number; kbY: number }) {
@@ -568,7 +582,7 @@ export class GameSimulation {
   }
 
   step(rawDt: number, input: InputState, ctx: CanvasRenderingContext2D) {
-    const dt = Math.min(rawDt, 0.05);
+    const dt = Math.max(0, Math.min(rawDt, 0.05));
 
     if (!this.paused && !this.finished) {
       if (this.hitstopTimer > 0) {
@@ -631,22 +645,43 @@ export class GameSimulation {
     this.updateParticles(dt);
     this.updateFloatingTexts(dt);
 
-    // Broadcast player state in online match (20Hz)
+    // Broadcast delta player state in online match (up to 25Hz, only changed fields)
     if (this.isOnlineMatch() && player && this.onRemoteStateSend) {
       this.remoteSyncAccum += dt;
+      this.remoteHeartbeatAccum += dt;
       if (this.remoteSyncAccum >= 0.04) {
         this.remoteSyncAccum = 0;
-        this.onRemoteStateSend({
-          x: player.x,
-          y: player.y,
-          vx: player.vx,
-          vy: player.vy,
-          facing: player.facing,
-          hp: player.hp,
-          swingProgress: player.swingProgress,
+        const curr = {
+          x: Math.round(player.x * 10) / 10,
+          y: Math.round(player.y * 10) / 10,
+          vx: Math.round(player.vx),
+          vy: Math.round(player.vy),
+          facing: Math.round(player.facing * 100) / 100,
+          hp: Math.round(player.hp),
+          swingProgress: Math.round(player.swingProgress * 100) / 100,
           shieldActive: player.shieldActive,
-          dashTimer: player.dashTimer,
-        });
+          dashTimer: Math.round(player.dashTimer * 100) / 100,
+        };
+        const prev = this.lastSentNetState;
+        const forceFull = !prev || this.remoteHeartbeatAccum >= 0.25;
+        if (forceFull) {
+          this.remoteHeartbeatAccum = 0;
+          this.lastSentNetState = curr;
+          this.onRemoteStateSend(curr);
+        } else {
+          const delta: Record<string, unknown> = {};
+          let changed = false;
+          for (const key of Object.keys(curr) as Array<keyof typeof curr>) {
+            if (curr[key] !== prev[key]) {
+              delta[key] = curr[key];
+              changed = true;
+            }
+          }
+          if (changed) {
+            this.lastSentNetState = curr;
+            this.onRemoteStateSend(delta as typeof curr);
+          }
+        }
       }
     }
 
@@ -707,13 +742,14 @@ export class GameSimulation {
 
     const speedMult = (player.frostTimer > 0 ? 0.65 : 1) * (player.shieldActive ? 0.55 : 1);
 
-    // Movement
+    // Frame-rate-independent delta-time movement smoothing
     if (player.dashTimer <= 0) {
       const mag = Math.hypot(input.moveX, input.moveY);
       const nx = mag > 0 ? input.moveX / mag : 0;
       const ny = mag > 0 ? input.moveY / mag : 0;
-      player.vx = player.vx * 0.72 + nx * player.moveSpeed * speedMult * 0.28;
-      player.vy = player.vy * 0.72 + ny * player.moveSpeed * speedMult * 0.28;
+      const moveLerp = 1 - Math.exp(-18 * dt);
+      player.vx += (nx * player.moveSpeed * speedMult - player.vx) * moveLerp;
+      player.vy += (ny * player.moveSpeed * speedMult - player.vy) * moveLerp;
 
       if (input.aimAngle !== null) {
         player.facing = input.aimAngle;
@@ -790,8 +826,9 @@ export class GameSimulation {
     // Telegraphing boss heavy attack
     if (ai.telegraphTimer > 0) {
       ai.telegraphTimer -= dt;
-      ai.vx *= 0.8;
-      ai.vy *= 0.8;
+      const brakeDamp = Math.exp(-12 * dt);
+      ai.vx *= brakeDamp;
+      ai.vy *= brakeDamp;
       if (ai.telegraphTimer <= 0) {
         this.performAttack(ai, true);
       }
@@ -823,8 +860,9 @@ export class GameSimulation {
         mx = (-dy / dist) * ai.aiStrafeDir;
         my = (dx / dist) * ai.aiStrafeDir;
       }
-      ai.vx = ai.vx * 0.78 + mx * ai.moveSpeed * speedMult * 0.22;
-      ai.vy = ai.vy * 0.78 + my * ai.moveSpeed * speedMult * 0.22;
+      const aiLerp = 1 - Math.exp(-14 * dt);
+      ai.vx += (mx * ai.moveSpeed * speedMult - ai.vx) * aiLerp;
+      ai.vy += (my * ai.moveSpeed * speedMult - ai.vy) * aiLerp;
     }
 
     // Trigger special telegraph or normal attack
@@ -873,12 +911,19 @@ export class GameSimulation {
       if (f.swingProgress >= 1) f.swingProgress = 0;
     }
 
-    // Smoothly relax squash-and-stretch
-    f.squashX += (1 - f.squashX) * Math.min(1, dt * 14);
-    f.squashY += (1 - f.squashY) * Math.min(1, dt * 14);
+    // Smoothly relax squash-and-stretch (delta-time normalized)
+    const squashLerp = 1 - Math.exp(-14 * dt);
+    f.squashX += (1 - f.squashX) * squashLerp;
+    f.squashY += (1 - f.squashY) * squashLerp;
 
     f.x += f.vx * dt;
     f.y += f.vy * dt;
+
+    if (typeof f.remoteTargetX === 'number' && typeof f.remoteTargetY === 'number') {
+      const netLerp = 1 - Math.exp(-18 * dt);
+      f.x += (f.remoteTargetX - f.x) * netLerp;
+      f.y += (f.remoteTargetY - f.y) * netLerp;
+    }
 
     // Keep inside elliptical colosseum ring
     const nx = (f.x - ARENA_CENTER_X) / (ARENA_RADIUS_X - f.radius);
@@ -1139,13 +1184,14 @@ export class GameSimulation {
   }
 
   private updateParticles(dt: number) {
+    const damp = Math.exp(-5 * dt);
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life -= dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      p.vx *= 0.92;
-      p.vy *= 0.92;
+      p.vx *= damp;
+      p.vy *= damp;
       p.alpha = Math.max(0, p.life / p.maxLife);
       if (p.life <= 0) this.particles.splice(i, 1);
     }
